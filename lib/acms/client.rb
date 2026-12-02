@@ -145,12 +145,12 @@ module Acms
 
     def upload(path, file:, filename:, fields: {}, content_type: nil)
       boundary = "acms#{SecureRandom.hex(12)}"
-      body = +""
+      body = +"".b
       fields.compact.each do |name, value|
-        body << "--#{boundary}\r\nContent-Disposition: form-data; name=\"#{name}\"\r\n\r\n#{value}\r\n"
+        body << "--#{boundary}\r\nContent-Disposition: form-data; name=\"#{name}\"\r\n\r\n#{value}\r\n".b
       end
-      body << "--#{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"#{filename}\"\r\n"
-      body << "Content-Type: #{content_type || 'application/octet-stream'}\r\n\r\n"
+      body << "--#{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"#{filename}\"\r\n".b
+      body << "Content-Type: #{content_type || 'application/octet-stream'}\r\n\r\n".b
       body << file.b << "\r\n--#{boundary}--\r\n"
       request(:post, path, body: body, content_type: "multipart/form-data; boundary=#{boundary}")
     end
