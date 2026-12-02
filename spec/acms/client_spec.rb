@@ -25,6 +25,14 @@ RSpec.describe Acms::Client do
     expect(request.body).to include('name="alt_text"', "A", 'name="filename"', 'filename="a.png"', "Content-Type: image/png", "\x89PNG".b)
   end
 
+  it "uploads a binary file whose name and fields are not ASCII" do
+    bytes = "RIFF\xFF\xD8\x00\x9Cwebp".b
+    client.create_asset("s1", file: bytes, filename: "Site (1850 × 768 px).webp", content_type: "image/webp", alt_text: "Google’s team")
+    body = transport.requests.last.body
+    expect(body.encoding).to eq(Encoding::BINARY)
+    expect(body).to include("Site (1850 × 768 px).webp".b, "Google’s team".b, bytes)
+  end
+
   it "maps membership and invite endpoints" do
     client.redeem_invite("CODE")
     client.leave_site("s1")
