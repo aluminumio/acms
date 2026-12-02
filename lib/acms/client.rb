@@ -6,10 +6,14 @@ module Acms
 
     attr_reader :wallet, :base_url
 
-    def initialize(wallet:, base_url: DEFAULT_URL, transport: nil)
+    # A 429 is retried after its Retry-After (or a doubling wait when it has none), up to RATE_LIMIT_RETRIES times.
+    RATE_LIMIT_RETRIES = 10
+
+    def initialize(wallet:, base_url: DEFAULT_URL, transport: nil, sleeper: ->(seconds) { sleep(seconds) })
       @wallet = wallet
       @base_url = base_url
       @transport = transport || Transport.new(base_url)
+      @sleeper = sleeper
     end
 
     # ---- sites and membership --------------------------------------------
@@ -158,14 +162,25 @@ module Acms
     private
 
     def request(method, path, body: nil, content_type: nil, query: nil)
-      headers = wallet.auth_header.merge("Accept" => "application/json")
-      response = @transport.call(method, path, headers: headers, body: body, content_type: content_type, query: query)
+      response = nil
+      (0..RATE_LIMIT_RETRIES).each do |attempt|
+        headers = wallet.auth_header.merge("Accept" => "application/json")
+        response = @transport.call(method, path, headers: headers, body: body, content_type: content_type, query: query)
+        break unless response.status == 429 && attempt < RATE_LIMIT_RETRIES
+
+        @sleeper.call(retry_after(response, attempt))
+      end
       json = response.json
       unless response.success?
         message = (json && json["error"]) || "HTTP #{response.status}"
         raise Error.new("#{method.to_s.upcase} #{path}: #{message}", status: response.status, body: json || response.body)
       end
       json || {}
+    end
+
+    def retry_after(response, attempt)
+      seconds = Array(response.headers["retry-after"]).first.to_i
+      seconds.positive? ? seconds : [ 2**attempt, 60 ].min
     end
   end
 end

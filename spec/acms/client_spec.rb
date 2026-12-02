@@ -33,6 +33,35 @@ RSpec.describe Acms::Client do
     expect(body).to include("Site (1850 × 768 px).webp".b, "Google’s team".b, bytes)
   end
 
+  # Answers each call with the next [status, payload, headers] in turn.
+  def sequence_transport(*answers)
+    Class.new(FakeTransport) do
+      define_method(:call) do |method, path, headers: {}, body: nil, content_type: nil, query: nil|
+        @requests << FakeTransport::Request.new(method, path, headers, body, content_type, query)
+        status, payload, response_headers = answers.shift
+        Acms::Response.new(status, response_headers || {}, JSON.generate(payload))
+      end
+    end.new
+  end
+
+  it "waits the Retry-After of a 429 and sends the request again" do
+    transport = sequence_transport([ 429, {}, { "retry-after" => [ "60" ] } ], [ 201, { "asset" => { "id" => "a1" } } ])
+    waits = []
+    client = described_class.new(wallet: Acms::Wallet.generate, transport: transport, sleeper: ->(s) { waits << s })
+    expect(client.create_asset("s1", file: "x".b, filename: "a.png")).to eq("id" => "a1")
+    expect(waits).to eq([ 60 ])
+    expect(transport.requests.size).to eq(2)
+  end
+
+  it "doubles the wait when a 429 has no Retry-After, and gives up after the last retry" do
+    transport = sequence_transport(*Array.new(Acms::Client::RATE_LIMIT_RETRIES + 1) { [ 429, {} ] })
+    waits = []
+    client = described_class.new(wallet: Acms::Wallet.generate, transport: transport, sleeper: ->(s) { waits << s })
+    expect { client.assets("s1") }.to raise_error(Acms::Error) { |e| expect(e.status).to eq(429) }
+    expect(waits).to eq([ 1, 2, 4, 8, 16, 32, 60, 60, 60, 60 ])
+    expect(transport.requests.size).to eq(Acms::Client::RATE_LIMIT_RETRIES + 1)
+  end
+
   it "maps membership and invite endpoints" do
     client.redeem_invite("CODE")
     client.leave_site("s1")
