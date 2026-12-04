@@ -1,3 +1,5 @@
+require "uri"
+
 module Acms
   module Contentful
     # Imports a Contentful space into a site through the ACMS agent API:
@@ -76,7 +78,7 @@ module Acms
           next unless file.is_a?(Hash) && !file["url"].to_s.empty?
 
           id = raw.dig("sys", "id")
-          filename = unique_filename(file["fileName"], id)
+          filename = unique_filename(asset_filename(file), id)
           title = localized(raw.dig("fields", "title")).to_s
           alt = localized(raw.dig("fields", "description")).to_s
           alt = title if alt.empty?
@@ -93,6 +95,26 @@ module Acms
           @assets[id] = { "filename" => filename, "title" => title }
           @counts[:assets] += 1
         end
+      end
+
+      # Name the asset after the last segment of the URL Contentful actually serves, not
+      # after `fileName`. The two are not the same: Contentful writes a space in `fileName`
+      # as an underscore in the URL path, and 192 of glass.io's 333 assets differ in exactly
+      # that way ("Men in car showroom.webp" vs .../Men_in_car_showroom.webp).
+      #
+      # A site builds its <img>, og:image and twitter:image URLs from `file.url`, so naming
+      # by `fileName` changes every one of them on import and breaks anything that linked,
+      # cached or indexed them. Naming by the served segment keeps each URL's last part
+      # identical across the move (aluminumio/agentcontentmanagement#717, aluminumio/glass#575).
+      #
+      # Percent-escapes are decoded, because the path a browser asks for is the decoded one.
+      def asset_filename(file)
+        segment = File.basename(URI.parse(absolute_url(file["url"].to_s)).path.to_s)
+        segment = URI::DEFAULT_PARSER.unescape(segment)
+        # File.basename("/") is "/" and basename("") is ".", neither of which is a name.
+        segment.empty? || segment == "/" || segment == "." ? file["fileName"] : segment
+      rescue URI::Error
+        file["fileName"]
       end
 
       def unique_filename(name, id)

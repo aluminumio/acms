@@ -21,8 +21,8 @@ RSpec.describe Acms::Contentful::Importer do
         ] }
       ],
       "assets" => [
-        { "sys" => { "id" => "a1" }, "fields" => { "title" => { "en-US" => "Ada" }, "file" => { "en-US" => { "url" => "//img.example/a.png", "fileName" => "ada.png", "contentType" => "image/png" } } } },
-        { "sys" => { "id" => "a2" }, "fields" => { "title" => { "en-US" => "Cover" }, "file" => { "en-US" => { "url" => "//img.example/c.png", "fileName" => "cover.png", "contentType" => "image/png" } } } }
+        { "sys" => { "id" => "a1" }, "fields" => { "title" => { "en-US" => "Ada" }, "file" => { "en-US" => { "url" => "//img.example/ada.png", "fileName" => "ada.png", "contentType" => "image/png" } } } },
+        { "sys" => { "id" => "a2" }, "fields" => { "title" => { "en-US" => "Cover" }, "file" => { "en-US" => { "url" => "//img.example/cover.png", "fileName" => "cover.png", "contentType" => "image/png" } } } }
       ],
       "entries" => [
         { "sys" => { "id" => "author1", "createdAt" => "2026-01-05T10:00:00Z", "contentType" => link("ContentType", "blogAuthor") },
@@ -60,7 +60,7 @@ RSpec.describe Acms::Contentful::Importer do
     expect(client).to have_received(:update_site).with("s1", settings: { "default_locale" => "en", "supported_locales" => [ "es" ] })
 
     # the existing cover.png is updated, not re-uploaded; ada.png is downloaded and created
-    expect(downloads).to eq([ "https://img.example/a.png" ])
+    expect(downloads).to eq([ "https://img.example/ada.png" ])
     expect(client).to have_received(:update_asset).with("s1", "asset-cover", alt_text: "Cover")
     expect(client).to have_received(:create_asset).with("s1", hash_including(file: "png", filename: "ada.png", content_type: "image/png", alt_text: "Ada", source: "migrated-unknown"))
 
@@ -95,5 +95,50 @@ RSpec.describe Acms::Contentful::Importer do
     described_class.new(client, "s1", data, downloader: ->(_) { "png" }).import!
     expect(client).to have_received(:update_entry).with("s1", "old", hash_including(title: "First post"))
     expect(client).not_to have_received(:create_entry).with("s1", hash_including(locale: "en", slug: "first-post"))
+  end
+
+  # A site builds its <img>, og:image and twitter:image URLs from file.url, so the asset has
+  # to be named after the segment Contentful serves rather than after fileName. The two are
+  # not the same: a space in fileName is an underscore in the URL path, and 192 of glass.io's
+  # 333 assets differ in exactly that way (aluminumio/glass#575).
+  describe "naming an asset" do
+    def import_one(file_fields)
+      asset = { "sys" => { "id" => "x1" }, "fields" => { "title" => { "en-US" => "T" }, "file" => { "en-US" => file_fields } } }
+      one = data.merge("assets" => [ asset ], "entries" => [])
+      described_class.new(client, "s1", one, downloader: ->(_) { "png" }).import!
+    end
+
+    it "uses the URL segment, not fileName, when Contentful writes them differently" do
+      import_one("url" => "//img.example/sp/x1/tok/Men_in_car_showroom.webp",
+                 "fileName" => "Men in car showroom.webp", "contentType" => "image/webp")
+
+      expect(client).to have_received(:create_asset).with("s1", hash_including(filename: "Men_in_car_showroom.webp"))
+    end
+
+    it "keeps using fileName when the two already agree" do
+      import_one("url" => "//img.example/sp/x1/tok/ada.png", "fileName" => "ada.png", "contentType" => "image/png")
+
+      expect(client).to have_received(:create_asset).with("s1", hash_including(filename: "ada.png"))
+    end
+
+    # The path a browser asks for is the decoded one, so that is the name to store.
+    it "decodes a percent-escaped segment" do
+      import_one("url" => "//img.example/sp/x1/tok/My%20file%20(1).png",
+                 "fileName" => "My file (1).png", "contentType" => "image/png")
+
+      expect(client).to have_received(:create_asset).with("s1", hash_including(filename: "My file (1).png"))
+    end
+
+    it "falls back to fileName when the URL cannot be parsed" do
+      import_one("url" => "//img.example/a b c|bad^url", "fileName" => "safe.png", "contentType" => "image/png")
+
+      expect(client).to have_received(:create_asset).with("s1", hash_including(filename: "safe.png"))
+    end
+
+    it "falls back to fileName when the URL has no last segment" do
+      import_one("url" => "//img.example/", "fileName" => "safe.png", "contentType" => "image/png")
+
+      expect(client).to have_received(:create_asset).with("s1", hash_including(filename: "safe.png"))
+    end
   end
 end
