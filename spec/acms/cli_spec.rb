@@ -118,3 +118,59 @@ RSpec.describe Acms::CLI, "connect:approve" do
     expect(err.string).to include("owner or admin")
   end
 end
+
+RSpec.describe Acms::CLI, "contentful commands" do
+  # These two reach the Importer and the Verifier through the CLI, which nothing
+  # else did: both were written unqualified, so each resolved against Acms::CLI
+  # and raised NameError at the moment of use. `contentful dump` hid it, because
+  # it names Contentful::Fetcher in full and so kept working.
+  let(:key) { Acms::Wallet.generate.private_key }
+  let(:out) { StringIO.new }
+  let(:err) { StringIO.new }
+  let(:site) { { "id" => "s1", "contentful" => { "api_url" => "https://acm.test/api/contentful/v1", "space_id" => "s1", "access_token" => "tok" } } }
+  let(:transport) do
+    FakeTransport.new(
+      [ :get, "/api/v1/sites/s1" ] => [ 200, { "site" => site } ],
+      [ :get, "/api/v1/sites/s1/entries" ] => [ 200, { "entries" => [] } ],
+      [ :get, "/api/v1/sites/s1/entry_types" ] => [ 200, { "entry_types" => [] } ],
+      [ :get, "/api/v1/sites/s1/assets" ] => [ 200, { "assets" => [] } ],
+      [ :post, "/api/v1/sites/s1/entry_types" ] => [ 201, { "entry_type" => { "id" => "t1", "slug" => "blog-post", "name" => "Post" } } ],
+      [ :post, "/api/v1/sites/s1/entries" ] => [ 201, { "entry" => { "id" => "e1", "slug" => "first-post" } } ]
+    )
+  end
+
+  def dump(data)
+    path = File.join(Dir.mktmpdir, "space.json")
+    File.write(path, JSON.generate(data))
+    path
+  end
+
+  def run(*argv)
+    described_class.run([ *argv, "--key", key ], out: out, err: err, input: StringIO.new, transport: transport)
+  end
+
+  it "imports a dump file, naming the Importer where it lives" do
+    file = dump(
+      "locales" => [ { "code" => "en-US", "default" => true } ],
+      "content_types" => [ { "sys" => { "id" => "blogPost" }, "name" => "Post", "displayField" => "title",
+                             "fields" => [ { "id" => "title", "name" => "title", "type" => "Symbol" },
+                                           { "id" => "slug", "name" => "slug", "type" => "Symbol" } ] } ],
+      "assets" => [],
+      "entries" => [ { "sys" => { "id" => "post1", "createdAt" => "2026-01-06T10:00:00Z",
+                                  "contentType" => { "sys" => { "type" => "Link", "linkType" => "ContentType", "id" => "blogPost" } } },
+                       "fields" => { "title" => { "en-US" => "First post" }, "slug" => { "en-US" => "first-post" } } } ]
+    )
+
+    expect(run("contentful", "import", "--site", "s1", "--file", file)).to eq(0)
+    expect(out.string).to include("1 entry_types", "1 entries")
+  end
+
+  it "verifies a dump file, naming the Verifier where it lives" do
+    file = dump("content_types" => [], "entries" => [])
+    result = Acms::Contentful::Verifier::Result.new(0, 0, 0, [])
+    allow(Acms::Contentful::Verifier).to receive(:new).and_return(instance_double(Acms::Contentful::Verifier, verify: result))
+
+    expect(run("contentful", "verify", "--site", "s1", "--file", file)).to eq(0)
+    expect(out.string).to include("No mismatches.")
+  end
+end

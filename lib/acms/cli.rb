@@ -131,7 +131,7 @@ module Acms
     def contentful_import(options)
       site_id = options[:site] or raise ArgumentError, "--site is required"
       data = contentful_data(options)
-      counts = Importer.new(client(options), site_id, data, logger: ->(m) { @err.puts m }).import!
+      counts = Contentful::Importer.new(client(options), site_id, data, logger: ->(m) { @err.puts m }).import!
       @out.puts counts.map { |k, v| "#{v} #{k}" }.join(", ")
       0
     end
@@ -140,7 +140,7 @@ module Acms
       site_id = options[:site] or raise ArgumentError, "--site is required"
       data = contentful_data(options)
       delivery = client(options).site(site_id)["contentful"] or raise Error, "The site returned no delivery credentials"
-      result = Verifier.new(data, delivery: delivery).verify
+      result = Contentful::Verifier.new(data, delivery: delivery).verify
       @out.puts "Compared #{result.content_types} content types and #{result.entries_compared}/#{result.entries_total} entries."
       @out.puts(result.ok? ? "No mismatches." : "#{result.mismatches.size} mismatches:\n#{result.mismatches.first(50).join("\n")}")
       result.ok? ? 0 : 2
